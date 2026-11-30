@@ -67,6 +67,10 @@ export function evaluateRule(rule: RolloutRule, req: IncomingRequest): Evaluatio
     return { matched: false, rule: null, reason: 'path_filtered', bucket };
   }
 
+  if (!Number.isFinite(rule.scope.rolloutPercent) || rule.scope.rolloutPercent < 0) {
+    return { matched: false, rule: null, reason: 'invalid_rollout_percent', bucket };
+  }
+
   if (bucket >= rule.scope.rolloutPercent) {
     return { matched: false, rule: null, reason: 'percent_bucket_excluded', bucket };
   }
@@ -101,28 +105,38 @@ export function evaluateRuleSet(config: RuleSetConfig, req: IncomingRequest): Ev
 }
 
 /**
+ * Estimates the fraction [0..1] of modeled API paths matched by a pathPrefix.
+ */
+export function estimatePathWeight(prefix: string | undefined, mix: TrafficMix = DEFAULT_TRAFFIC_MIX): number {
+  if (!prefix || prefix === '*') {
+    return 1;
+  }
+  const inspectMatches = '/api/inspect'.startsWith(prefix);
+  const statusMatches = '/api/status'.startsWith(prefix);
+  if (inspectMatches || statusMatches) {
+    return (inspectMatches ? mix.inspectPathShare : 0) + (statusMatches ? 1 - mix.inspectPathShare : 0);
+  }
+  return prefix.startsWith('/api/inspect') ? mix.inspectPathShare : 0.25;
+}
+
+/**
  * Estimates the fraction [0..1] of total production traffic that matches this rule
  * based on the modeled traffic distribution.
  */
 export function estimateRuleTrafficFraction(rule: RolloutRule, mix: TrafficMix = DEFAULT_TRAFFIC_MIX): number {
-  if (!rule.enabled || rule.scope.rolloutPercent <= 0) {
+  if (!rule.enabled || !Number.isFinite(rule.scope.rolloutPercent) || rule.scope.rolloutPercent <= 0) {
     return 0;
   }
 
   const cohortWeight = isWildcardCohort(rule)
     ? 1
-    : (rule.scope.cohorts as Cohort[]).reduce((acc, c) => acc + (mix.cohorts[c] ?? 0), 0);
+    : Array.from(new Set(rule.scope.cohorts as Cohort[])).reduce((acc, c) => acc + (mix.cohorts[c] ?? 0), 0);
 
   const regionWeight = isWildcardRegion(rule)
     ? 1
-    : (rule.scope.regions as Region[]).reduce((acc, r) => acc + (mix.regions[r] ?? 0), 0);
+    : Array.from(new Set(rule.scope.regions as Region[])).reduce((acc, r) => acc + (mix.regions[r] ?? 0), 0);
 
-  const prefix = rule.scope.pathPrefix;
-  let pathWeight = 1;
-  if (prefix && prefix !== '*' && prefix !== '/api/') {
-    pathWeight = prefix.startsWith('/api/inspect') ? mix.inspectPathShare : 0.25;
-  }
-
+  const pathWeight = estimatePathWeight(rule.scope.pathPrefix, mix);
   const rolloutWeight = Math.min(100, Math.max(0, rule.scope.rolloutPercent)) / 100;
   return Math.min(1, cohortWeight * regionWeight * pathWeight * rolloutWeight);
 }

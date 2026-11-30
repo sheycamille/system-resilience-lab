@@ -1,5 +1,6 @@
 import {
   DEFAULT_TRAFFIC_MIX,
+  estimatePathWeight,
   estimateRuleTrafficFraction,
   isWildcardCohort,
   isWildcardRegion,
@@ -9,12 +10,14 @@ import type { RolloutRule, RuleSetConfig, TrafficMix } from '../core/types.ts';
 export type PolicySeverity = 'critical' | 'warning' | 'info';
 
 export type PolicyFindingCode =
+  | 'INVALID_ROLLOUT_SCOPE'
   | 'WILDCARD_COHORT_UNAPPROVED'
   | 'WILDCARD_REGION_UNAPPROVED'
   | 'AMPLIFICATION_EXCEEDED'
   | 'MISSING_CONCURRENCY_CAP'
   | 'OVERSIZED_CONCURRENCY_CAP'
   | 'PROJECTED_POOL_SATURATION'
+  | 'CUMULATIVE_POOL_SATURATION'
   | 'APPROVAL_LIMIT_EXCEEDED'
   | 'MISSING_PATH_PREFIX';
 
@@ -85,9 +88,30 @@ export function auditRuleSetPolicy(
   const findings: PolicyFinding[] = [];
   const ruleDeltas: RuleAmplificationDelta[] = [];
   const poolMaxWorkers = candidate.workerPoolConfig.maxWorkers;
+  let cumulativeProjectedWorkers = 0;
 
   for (const rule of candidate.rules) {
     if (!rule.enabled) {
+      continue;
+    }
+
+    if (
+      !Number.isFinite(rule.scope.rolloutPercent) ||
+      rule.scope.rolloutPercent < 0 ||
+      rule.scope.rolloutPercent > 100 ||
+      !Number.isFinite(rule.execution.executionCostMs) ||
+      rule.execution.executionCostMs < 0
+    ) {
+      findings.push({
+        severity: 'critical',
+        code: 'INVALID_ROLLOUT_SCOPE',
+        ruleId: rule.id,
+        ruleName: rule.name,
+        message: `Rule has invalid scope/execution bounds (rolloutPercent=${rule.scope.rolloutPercent}, executionCostMs=${rule.execution.executionCostMs}).`,
+        beforeValue: 'rolloutPercent in [0, 100], executionCostMs >= 0',
+        afterValue: `rolloutPercent=${rule.scope.rolloutPercent}, executionCostMs=${rule.execution.executionCostMs}`,
+        remediation: 'Set rolloutPercent between 0 and 100 and a non-negative finite executionCostMs.',
+      });
       continue;
     }
 
@@ -173,12 +197,13 @@ export function auditRuleSetPolicy(
       });
     }
 
-    // 4. Check audience amplification multiplier without approval
-    if (
-      beforeFraction > 0 &&
-      amplificationFactor > maxUnapprovedAmplification &&
-      (!hasValidApproval || afterPercent > (rule.approval?.maxAllowedAudiencePercent ?? 0))
-    ) {
+    // 4. Check audience amplification multiplier (including 0%/disabled/new rules jumping > 5%) without approval
+    const unapprovedJump =
+      !hasValidApproval || afterPercent > (rule.approval?.maxAllowedAudiencePercent ?? 0);
+    const exceedsStepAmplification =
+      beforeFraction > 0 ? amplificationFactor > maxUnapprovedAmplification : afterPercent > 5;
+
+    if (exceedsStepAmplification && unapprovedJump) {
       findings.push({
         severity: 'critical',
         code: 'AMPLIFICATION_EXCEEDED',
@@ -192,18 +217,16 @@ export function auditRuleSetPolicy(
     }
 
     // 5. Check path prefix widening
-    if (
-      baseRule?.scope.pathPrefix &&
-      baseRule.scope.pathPrefix !== '/api/' &&
-      (!rule.scope.pathPrefix || rule.scope.pathPrefix === '*' || rule.scope.pathPrefix === '/api/')
-    ) {
+    const basePathWeight = baseRule ? estimatePathWeight(baseRule.scope.pathPrefix, mix) : 1;
+    const afterPathWeight = estimatePathWeight(rule.scope.pathPrefix, mix);
+    if (baseRule && basePathWeight < 1 && afterPathWeight >= 1) {
       findings.push({
         severity: 'warning',
         code: 'MISSING_PATH_PREFIX',
         ruleId: rule.id,
         ruleName: rule.name,
         message: 'Path prefix filter was broadened from a targeted endpoint to all API routes.',
-        beforeValue: baseRule.scope.pathPrefix,
+        beforeValue: baseRule.scope.pathPrefix ?? '(none)',
         afterValue: rule.scope.pathPrefix ?? '(none)',
         remediation: `Restrict pathPrefix to ${baseRule.scope.pathPrefix} unless global matching is intended.`,
       });
@@ -248,6 +271,12 @@ export function auditRuleSetPolicy(
       cap <= Math.floor(poolMaxWorkers * 0.65) &&
       rule.execution.fallbackOnCap === 'degrade_fast';
 
+    const effectiveWorkerDemand =
+      protectedByFastDegrade && typeof cap === 'number'
+        ? Math.min(projectedPeakWorkers, cap)
+        : projectedPeakWorkers;
+    cumulativeProjectedWorkers += effectiveWorkerDemand;
+
     if (projectedPeakWorkers > poolMaxWorkers * 0.85 && !protectedByFastDegrade) {
       findings.push({
         severity: 'critical',
@@ -260,6 +289,21 @@ export function auditRuleSetPolicy(
         remediation: 'Add maxConcurrencyCap with fallbackOnCap: "degrade_fast" or reduce rolloutPercent.',
       });
     }
+  }
+
+  // 8. Cumulative multi-rule pool saturation check
+  const hasSingleRuleSaturation = findings.some((f) => f.code === 'PROJECTED_POOL_SATURATION');
+  if (!hasSingleRuleSaturation && cumulativeProjectedWorkers > poolMaxWorkers * 0.85) {
+    findings.push({
+      severity: 'critical',
+      code: 'CUMULATIVE_POOL_SATURATION',
+      ruleId: '*',
+      ruleName: 'Combined Enabled Rules',
+      message: `Combined Little's Law demand across enabled rules (~${cumulativeProjectedWorkers.toFixed(2)} workers) exceeds 85% of shared pool (${poolMaxWorkers} workers).`,
+      beforeValue: `Pool capacity ${poolMaxWorkers} workers`,
+      afterValue: `Combined demand ${cumulativeProjectedWorkers.toFixed(2)} workers`,
+      remediation: 'Lower combined rollout scopes or tighten per-rule maxConcurrencyCap limits.',
+    });
   }
 
   const criticalCount = findings.filter((f) => f.severity === 'critical').length;

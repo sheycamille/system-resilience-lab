@@ -12,8 +12,10 @@ import type {
 export interface LoadTestOptions {
   totalRequests?: number;
   concurrency?: number;
-  /** Time acceleration factor for fast test runs (e.g. 0.15 = 15% of real ms) */
+  /** Time acceleration factor for wall-clock runs (ignored when virtualClock is true) */
   timeScale?: number;
+  /** Use deterministic virtual-time scheduling to eliminate OS timer jitter (default: true) */
+  virtualClock?: boolean;
   maxErrorRatePercent?: number;
   maxP95LatencyMs?: number;
   trafficMix?: TrafficMix;
@@ -100,11 +102,12 @@ export async function runLoadSaturationTest(
   const totalRequests = options.totalRequests ?? 140;
   const concurrency = options.concurrency ?? 28;
   const timeScale = options.timeScale ?? 0.5;
+  const virtualClock = options.virtualClock ?? true;
   const maxErrorRatePercent = options.maxErrorRatePercent ?? 1.0;
   const maxP95LatencyMs = options.maxP95LatencyMs ?? 100;
   const mix = options.trafficMix ?? DEFAULT_TRAFFIC_MIX;
 
-  const service = new SimulatedRolloutService(config, timeScale);
+  const service = new SimulatedRolloutService(config, timeScale, { virtualClock });
   const requests = generateSyntheticTraffic(totalRequests, mix);
   const responses: SimulatedResponse[] = [];
 

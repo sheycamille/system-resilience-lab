@@ -1,6 +1,6 @@
 {
   "version": "1.0.2-capped",
-  "description": "Guarded expansion: wider rollout with explicit SRE approval, bounded 25% rollout, and 4-worker bulkhead cap with graceful fast-path degradation.",
+  "description": "Guarded expansion: wider rollout with explicit SRE approval, bounded 25% rollout, and 3-worker bulkhead cap with graceful fast-path degradation.",
   "workerPoolConfig": {
     "maxWorkers": 8,
     "maxQueueSize": 28,
@@ -26,7 +26,7 @@
         "approvedBy": "sre-release-board",
         "ticketId": "REL-4082",
         "maxAllowedAudiencePercent": 30,
-        "reason": "Approved controlled ramp with 4-worker bulkhead and fast fallback"
+        "reason": "Approved controlled ramp with 3-worker bulkhead and fast fallback"
       }
     },
     {

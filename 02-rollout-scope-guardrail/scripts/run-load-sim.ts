@@ -17,7 +17,7 @@ async function main() {
 
   console.log('========================================================================');
   console.log('SIMULATED LOAD & WORKER POOL SATURATION COMPARISON');
-  console.log('Traffic: 140 concurrent requests (concurrency=28, timeScale=0.5)');
+  console.log('Traffic: 140 concurrent requests (concurrency=28, deterministic virtual clock)');
   console.log('SLOs   : 5xx error rate <= 1.00% | p95 latency <= 100ms');
   console.log('========================================================================\n');
 
@@ -26,7 +26,7 @@ async function main() {
     const result = await runLoadSaturationTest(config, {
       totalRequests: 140,
       concurrency: 28,
-      timeScale: 0.5,
+      virtualClock: true,
       maxErrorRatePercent: 1.0,
       maxP95LatencyMs: 100,
     });

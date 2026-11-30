@@ -4,6 +4,11 @@ import { BoundedWorkerPool } from './workerPool.ts';
 
 const BASELINE_FAST_PATH_MS = 2;
 
+export interface ServiceOptions {
+  /** Use deterministic virtual-time scheduling in the underlying worker pool */
+  virtualClock?: boolean;
+}
+
 /**
  * Simulated API service combining rollout rule evaluation, per-rule concurrency bulkheads,
  * and a shared downstream worker pool.
@@ -11,14 +16,15 @@ const BASELINE_FAST_PATH_MS = 2;
 export class SimulatedRolloutService {
   private readonly config: RuleSetConfig;
   private readonly pool: BoundedWorkerPool;
-  private readonly timeScale: number;
   private readonly ruleActiveCounts = new Map<string, number>();
+  private readonly rulePeakActiveCounts = new Map<string, number>();
   private readonly ruleDegradedCounts = new Map<string, number>();
 
-  constructor(config: RuleSetConfig, timeScale = 1) {
+  constructor(config: RuleSetConfig, timeScale = 1, options: ServiceOptions = {}) {
     this.config = config;
-    this.timeScale = timeScale;
-    this.pool = new BoundedWorkerPool(config.workerPoolConfig, timeScale);
+    this.pool = new BoundedWorkerPool(config.workerPoolConfig, timeScale, {
+      virtualClock: options.virtualClock,
+    });
   }
 
   getPoolSnapshot() {
@@ -27,6 +33,10 @@ export class SimulatedRolloutService {
 
   getRuleDegradedCounts(): Record<string, number> {
     return Object.fromEntries(this.ruleDegradedCounts.entries());
+  }
+
+  getRulePeakActiveCounts(): Record<string, number> {
+    return Object.fromEntries(this.rulePeakActiveCounts.entries());
   }
 
   async handleRequest(req: IncomingRequest): Promise<SimulatedResponse> {
@@ -64,7 +74,11 @@ export class SimulatedRolloutService {
       };
     }
 
-    this.ruleActiveCounts.set(rule.id, currentForRule + 1);
+    const nextActive = currentForRule + 1;
+    this.ruleActiveCounts.set(rule.id, nextActive);
+    if (nextActive > (this.rulePeakActiveCounts.get(rule.id) ?? 0)) {
+      this.rulePeakActiveCounts.set(rule.id, nextActive);
+    }
     try {
       const res = await this.pool.execute(rule.execution.executionCostMs);
       return this.mapPoolResponse(req, rule.id, res, false, 'heavy_rule_executed');
@@ -102,7 +116,7 @@ export class SimulatedRolloutService {
         statusCode: 504,
         outcome: 'timeout_504',
         matchedRuleId,
-        latencyMs: Number((this.config.workerPoolConfig.requestTimeoutMs).toFixed(2)),
+        latencyMs: Number(Math.max(this.config.workerPoolConfig.requestTimeoutMs, poolRes.queueWaitMs).toFixed(2)),
         queueWaitMs: Number(poolRes.queueWaitMs.toFixed(2)),
         workerUsed: true,
         degraded,
@@ -116,7 +130,7 @@ export class SimulatedRolloutService {
       statusCode: 200,
       outcome,
       matchedRuleId,
-      latencyMs: totalLatency > 0 ? totalLatency : Number((BASELINE_FAST_PATH_MS / (this.timeScale || 1)).toFixed(2)),
+      latencyMs: totalLatency > 0 ? totalLatency : BASELINE_FAST_PATH_MS,
       queueWaitMs: Number(poolRes.queueWaitMs.toFixed(2)),
       workerUsed: true,
       degraded,
