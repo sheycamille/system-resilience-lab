@@ -44,6 +44,10 @@ async function main() {
       `  Latency: p50=${result.latencyP50Ms}ms | p95=${result.latencyP95Ms}ms | p99=${result.latencyP99Ms}ms | max=${result.latencyMaxMs}ms`,
     );
     console.log(
+      `  /api/status: ${result.statusOkCount}/${result.statusTotalCount} OK ` +
+        `(err=${result.statusErrorCount}, p95=${result.statusP95Ms}ms)`,
+    );
+    console.log(
       `  Pool   : peakActive=${result.peakActiveWorkers}/${result.poolMaxWorkers} | peakQueue=${result.peakQueueDepth}`,
     );
     console.log(`  Verdict: ${result.sloPassed ? 'PASS (SLOs met)' : `FAIL (${result.sloViolations.join('; ')})`}\n`);

@@ -50,6 +50,7 @@ test('mutated (scope leak) configuration saturates worker pool and breaches SLOs
   assert.equal(mutated.sloPassed, false, 'Expected leaked rollout to breach latency/error SLOs');
   assert.equal(mutated.peakActiveWorkers, mutated.poolMaxWorkers);
   assert.ok(mutated.timeout504Count > 0, `Expected 504 timeouts on pool saturation, got ${mutated.timeout504Count}`);
+  assert.ok(mutated.statusErrorCount > 0, 'Expected leaked scope to break baseline /api/status requests');
   assert.ok(mutated.errorRatePercent > before.errorRatePercent);
   assert.ok(mutated.latencyP95Ms > before.latencyP95Ms * 5, 'Expected severe p95 degradation over baseline');
 });
@@ -65,21 +66,28 @@ test('capped (bulkhead + degrade_fast) configuration absorbs peak concurrency wi
 
   assert.equal(result.sloPassed, true, `Expected capped rollout to stay within SLOs: ${result.sloViolations.join('; ')}`);
   assert.equal(result.errorRatePercent, 0);
+  assert.equal(result.statusOkCount, result.statusTotalCount);
+  assert.ok(result.statusP95Ms < 30, `Expected healthy /api/status p95 < 30ms, got ${result.statusP95Ms}ms`);
   assert.ok(result.heavyOkCount > 0, 'Expected bulkhead to still serve heavy feature requests within cap');
   assert.ok(result.degradedOkCount > 0, 'Expected bulkhead to shed excess heavy calls to fast fallback');
 });
 
 test('noisy-neighbor isolation: mutated leaks onto /api/status while capped bulkhead keeps /api/status fast and error-free', async () => {
   const mixedRequests = generateSyntheticTraffic(140);
+  const heavyInspectBurst = generateSyntheticTraffic(140, {
+    cohorts: { internal: 0.02, beta: 0.08, free: 0.55, pro: 0.25, enterprise: 0.10 },
+    regions: { 'us-east': 0.50, 'eu-west': 0.30, 'ap-south': 0.20 },
+    inspectPathShare: 0.75,
+  });
 
-  async function runMixed(cfg: RuleSetConfig) {
+  async function runMixed(cfg: RuleSetConfig, reqs: IncomingRequest[] = mixedRequests) {
     const svc = new SimulatedRolloutService(cfg, 1, { virtualClock: true });
     let cursor = 0;
     const responses: { req: IncomingRequest; res: SimulatedResponse }[] = [];
     const workers = Array.from({ length: 28 }, async () => {
-      while (cursor < mixedRequests.length) {
+      while (cursor < reqs.length) {
         const idx = cursor++;
-        responses.push({ req: mixedRequests[idx], res: await svc.handleRequest(mixedRequests[idx]) });
+        responses.push({ req: reqs[idx], res: await svc.handleRequest(reqs[idx]) });
       }
     });
     await Promise.all(workers);
@@ -89,8 +97,20 @@ test('noisy-neighbor isolation: mutated leaks onto /api/status while capped bulk
   const leakedRun = await runMixed(mutatedConfig);
   const cappedRun = await runMixed(cappedConfig);
 
+  // Even when pathPrefix stays "/api/inspect", an unguarded heavy burst starves /api/status in the shared pool
+  const inspectOnlyLeak: RuleSetConfig = {
+    ...structuredClone(mutatedConfig),
+    rules: mutatedConfig.rules.map((r) =>
+      r.id === 'deep-payload-inspector' ? { ...r, scope: { ...r.scope, pathPrefix: '/api/inspect' } } : r,
+    ),
+  };
+  const sharedPoolStarveRun = await runMixed(inspectOnlyLeak, heavyInspectBurst);
+  const cappedUnderHeavyBurst = await runMixed(cappedConfig, heavyInspectBurst);
+
   const leakedStatus = leakedRun.responses.filter((r) => r.req.path === '/api/status');
+  const sharedPoolStatus = sharedPoolStarveRun.responses.filter((r) => r.req.path === '/api/status');
   const cappedStatus = cappedRun.responses.filter((r) => r.req.path === '/api/status');
+  const cappedBurstStatus = cappedUnderHeavyBurst.responses.filter((r) => r.req.path === '/api/status');
 
   // Under mutated (pathPrefix: "/api/"), healthy /api/status traffic is hijacked and suffers 504 timeouts
   assert.ok(
@@ -98,9 +118,25 @@ test('noisy-neighbor isolation: mutated leaks onto /api/status while capped bulk
     'Expected mutated scope leak to cause 504 timeouts on baseline /api/status route',
   );
 
-  // Under capped (pathPrefix: "/api/inspect" + 3-worker bulkhead), 100% of /api/status stays fast_ok with 0 errors
-  assert.ok(cappedStatus.length > 0);
-  assert.equal(cappedStatus.every((r) => r.res.statusCode === 200 && r.res.outcome === 'fast_ok'), true);
+  // Even when pathPrefix stays "/api/inspect", unguarded heavy traffic starves /api/status in the shared pool
+  assert.ok(
+    sharedPoolStatus.some((r) => r.res.statusCode === 504 || r.res.latencyMs >= 100),
+    'Expected unguarded /api/inspect flood to starve /api/status via shared worker queue contention',
+  );
+
+  // Under capped (pathPrefix: "/api/inspect" + 3-worker bulkhead), 100% of /api/status returns 200 OK
+  // without ever hitting deep-payload-inspector, staying fast under both normal and heavy burst mixes
+  for (const statusBatch of [cappedStatus, cappedBurstStatus]) {
+    assert.ok(statusBatch.length > 0);
+    assert.equal(
+      statusBatch.every(
+        (r) => r.res.statusCode === 200 && r.res.matchedRuleId !== 'deep-payload-inspector',
+      ),
+      true,
+    );
+    const maxMs = Math.max(...statusBatch.map((r) => r.res.latencyMs));
+    assert.ok(maxMs < 30, `Expected capped /api/status max latency < 30ms, got ${maxMs}ms`);
+  }
   assert.ok(
     (cappedRun.svc.getRulePeakActiveCounts()['deep-payload-inspector'] ?? 0) <= 3,
     'Expected active heavy executions to never exceed maxConcurrencyCap=3',

@@ -216,12 +216,13 @@ export function auditRuleSetPolicy(
       });
     }
 
-    // 5. Check path prefix widening
+    // 5. Check path prefix widening (critical for heavy rules so baseline endpoints aren't hijacked)
     const basePathWeight = baseRule ? estimatePathWeight(baseRule.scope.pathPrefix, mix) : 1;
     const afterPathWeight = estimatePathWeight(rule.scope.pathPrefix, mix);
     if (baseRule && basePathWeight < 1 && afterPathWeight >= 1) {
+      const isHeavyRule = rule.execution.executionCostMs >= heavyCostThresholdMs;
       findings.push({
-        severity: 'warning',
+        severity: isHeavyRule ? 'critical' : 'warning',
         code: 'MISSING_PATH_PREFIX',
         ruleId: rule.id,
         ruleName: rule.name,

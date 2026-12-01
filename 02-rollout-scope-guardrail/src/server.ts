@@ -73,7 +73,7 @@ const server = http.createServer(async (req, res) => {
     const opts = {
       totalRequests,
       concurrency,
-      timeScale: 0.5,
+      virtualClock: true,
       maxErrorRatePercent: 1.0,
       maxP95LatencyMs: 100,
     };

@@ -218,13 +218,14 @@ test('bypass resistance: blocks 0%->100% jump, /api prefix shrinkage evasion, Na
   assert.equal(rZero.passed, false);
   assert.ok(rZero.findings.some((f) => f.code === 'AMPLIFICATION_EXCEEDED'));
 
-  // 2. '/api' (without trailing slash) matches all modeled API routes and triggers MISSING_PATH_PREFIX
+  // 2. '/api' (without trailing slash) matches all modeled API routes and blocks via MISSING_PATH_PREFIX
   assert.equal(estimatePathWeight('/api'), 1);
   const noSlashPrefix = mutateInspector(cappedConfig, (r) => {
     r.scope.pathPrefix = '/api';
   });
   const rPrefix = auditRuleSetPolicy(beforeConfig, noSlashPrefix);
-  assert.ok(rPrefix.findings.some((f) => f.code === 'MISSING_PATH_PREFIX'));
+  assert.equal(rPrefix.passed, false);
+  assert.ok(rPrefix.findings.some((f) => f.code === 'MISSING_PATH_PREFIX' && f.severity === 'critical'));
 
   // Duplicate cohorts do not inflate estimated fraction
   const dupCohort = mutateInspector(beforeConfig, (r) => {
@@ -287,5 +288,7 @@ test('bypass resistance: blocks 0%->100% jump, /api prefix shrinkage evasion, Na
   };
   const rCum = auditRuleSetPolicy(beforeConfig, twoHeavyRules, { assumedPeakRps: 350 });
   assert.equal(rCum.passed, false);
-  assert.ok(rCum.findings.some((f) => f.code === 'CUMULATIVE_POOL_SATURATION'));
+  const cumCodes = new Set(rCum.findings.map((f) => f.code));
+  assert.equal(cumCodes.has('PROJECTED_POOL_SATURATION'), false);
+  assert.equal(cumCodes.has('CUMULATIVE_POOL_SATURATION'), true);
 });

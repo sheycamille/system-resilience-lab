@@ -39,6 +39,10 @@ export interface LoadTestResult {
   latencyP95Ms: number;
   latencyP99Ms: number;
   latencyMaxMs: number;
+  statusTotalCount: number;
+  statusOkCount: number;
+  statusErrorCount: number;
+  statusP95Ms: number;
   peakActiveWorkers: number;
   peakQueueDepth: number;
   poolMaxWorkers: number;
@@ -60,9 +64,9 @@ function pickWeighted<T extends string>(weights: Record<T, number>, rand: number
 }
 
 function deterministicFloat(index: number, salt: number): number {
-  let x = (index + 1) * 374761393 + salt * 668265263;
-  x = (x ^ (x >> 13)) * 1274126177;
-  return ((x ^ (x >> 16)) >>> 0) / 4294967296;
+  let x = (Math.imul(index + 1, 374761393) + Math.imul(salt, 668265263)) | 0;
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 }
 
 export function generateSyntheticTraffic(
@@ -109,7 +113,7 @@ export async function runLoadSaturationTest(
 
   const service = new SimulatedRolloutService(config, timeScale, { virtualClock });
   const requests = generateSyntheticTraffic(totalRequests, mix);
-  const responses: SimulatedResponse[] = [];
+  const outcomes: { req: IncomingRequest; res: SimulatedResponse }[] = [];
 
   const wallStart = performance.now();
 
@@ -118,15 +122,23 @@ export async function runLoadSaturationTest(
   const workers = Array.from({ length: Math.min(concurrency, totalRequests) }, async () => {
     while (cursor < requests.length) {
       const idx = cursor++;
-      const res = await service.handleRequest(requests[idx]);
-      responses.push(res);
+      const req = requests[idx];
+      const res = await service.handleRequest(req);
+      outcomes.push({ req, res });
     }
   });
 
   await Promise.all(workers);
   const durationWallMs = Number((performance.now() - wallStart).toFixed(1));
 
+  const responses = outcomes.map((o) => o.res);
   const sortedLatencies = responses.map((r) => r.latencyMs).sort((a, b) => a - b);
+  const statusOutcomes = outcomes.filter((o) => o.req.path === '/api/status');
+  const statusLatencies = statusOutcomes.map((o) => o.res.latencyMs).sort((a, b) => a - b);
+  const statusTotalCount = statusOutcomes.length;
+  const statusOkCount = statusOutcomes.filter((o) => o.res.statusCode === 200).length;
+  const statusErrorCount = statusTotalCount - statusOkCount;
+  const statusP95Ms = percentile(statusLatencies, 95);
   const okCount = responses.filter((r) => r.statusCode === 200).length;
   const heavyOkCount = responses.filter((r) => r.outcome === 'heavy_ok').length;
   const fastOkCount = responses.filter((r) => r.outcome === 'fast_ok').length;
@@ -172,6 +184,10 @@ export async function runLoadSaturationTest(
     latencyP95Ms,
     latencyP99Ms,
     latencyMaxMs,
+    statusTotalCount,
+    statusOkCount,
+    statusErrorCount,
+    statusP95Ms,
     peakActiveWorkers: poolSnapshot.peakActiveWorkers,
     peakQueueDepth: poolSnapshot.peakQueueDepth,
     poolMaxWorkers: poolSnapshot.maxWorkers,
