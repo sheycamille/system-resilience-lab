@@ -1,0 +1,16 @@
+{
+  "name": "latency-budget-guardrail-lab",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "lint": "tsc --noEmit",
+    "ci:verify": "npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

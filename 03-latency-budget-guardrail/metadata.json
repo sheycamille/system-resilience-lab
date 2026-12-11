@@ -1,0 +1,6 @@
+{
+  "name": "Latency Budget & Graceful Degradation Guardrail Lab",
+  "description": "Simulated QA lab reproducing a Stripe-style gray failure: a slow dependency stalls checkouts and triggers client retry storms while error rates stay green. Demonstrates how a CI-enforced latency budget plus latency-aware backpressure and a pending-payment fallback keeps the system useful when a dependency slows down.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

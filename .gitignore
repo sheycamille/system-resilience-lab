@@ -1,8 +1,15 @@
 node_modules/
 build/
 dist/
+tools/
 coverage/
 .DS_Store
 *.log
+*.tsbuildinfo
+package-lock.json
+bun.lock
 .env*
 !.env.example
+.opencode/
+content/
+discovery/
